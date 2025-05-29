@@ -1,0 +1,5 @@
+___pycache__/
+*.py[cod]
+*.env
+*.log
+db_data/
