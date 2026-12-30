@@ -2,6 +2,7 @@ from flask import Flask, request, jsonify, render_template_string
 import mysql.connector 
 import os
 import time
+from contextlib import closing
 
 app = Flask(__name__)
 
@@ -14,12 +15,13 @@ def get_db_connection():
         'database': os.getenv('MYSQL_DATABASE', 'testdb'),
     }
     # simples retry
-    for _ in range(5):
+    for attempt in range(5):
         try:
             return mysql.connector.connect(**config)
-        except mysql.connector.errors.InterfaceError:
+        except (mysql.connector.errors.InterfaceError, mysql.connector.errors.OperationalError):
+            if attempt == 4:
+                raise
             time.sleep(2)
-    raise
 
 # Rota HTML simples
 @app.route('/')
@@ -37,27 +39,21 @@ def index():
 @app.route('/set', methods=['POST'])
 def set_value():
     val = request.form.get('value')
-    conn = get_db_connection()
-    cur = conn.cursor()
-    # cria tabela se não existir
-    cur.execute("CREATE TABLE IF NOT EXISTS entries (id INT AUTO_INCREMENT PRIMARY KEY, value VARCHAR(255))")
-    cur.execute("INSERT INTO entries (value) VALUES (%s)", (val,))
-    conn.commit()
-    cur.close()
-    conn.close()
+    if not val or not val.strip() or len(val) > 255:
+        return jsonify(error="Informe de 1 a 255 caracteres."), 400
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cur:
+        cur.execute("CREATE TABLE IF NOT EXISTS entries (id INT AUTO_INCREMENT PRIMARY KEY, value VARCHAR(255))")
+        cur.execute("INSERT INTO entries (value) VALUES (%s)", (val,))
+        conn.commit()
     return jsonify({'status':'ok','saved': val})
 
 # Endpoint para ler
 @app.route('/get', methods=['GET'])
 def get_value():
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT value FROM entries ORDER BY id DESC LIMIT 1")
-    row = cur.fetchone()
-    cur.close()
-    conn.close()
+    with closing(get_db_connection()) as conn, closing(conn.cursor()) as cur:
+        cur.execute("SELECT value FROM entries ORDER BY id DESC LIMIT 1")
+        row = cur.fetchone()
     return jsonify({'latest': row[0] if row else None})
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)  
-    
+    app.run(host='0.0.0.0', port=5000, debug=False)
